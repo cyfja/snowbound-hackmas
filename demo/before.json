@@ -1,0 +1,48 @@
+[
+  {
+    "number": 1,
+    "title": "Database normalization practice",
+    "milestone": {
+      "due_on": "2026-12-30T23:59:59Z"
+    },
+    "labels": [
+      {
+        "name": "minutes:90"
+      }
+    ],
+    "state": "open"
+  },
+  {
+    "number": 2,
+    "title": "Linear algebra problem set",
+    "milestone": {
+      "due_on": "2026-12-29T23:59:59Z"
+    },
+    "labels": [
+      {
+        "name": "minutes:60"
+      }
+    ],
+    "state": "open"
+  },
+  {
+    "number": 3,
+    "title": "English speaking rehearsal",
+    "milestone": {
+      "due_on": "2026-12-31T23:59:59Z"
+    },
+    "labels": [
+      {
+        "name": "minutes:45"
+      }
+    ],
+    "state": "open"
+  },
+  {
+    "number": 4,
+    "title": "Find sample exam paper",
+    "milestone": null,
+    "labels": [],
+    "state": "open"
+  }
+]
