@@ -33,6 +33,7 @@ def analyze(report):
     proposed = cap[:]
     minimum = 0
     cumulative = 0
+    unavoidable = 0
     bottlenecks = []
     for index in range(len(cap)):
         day = (today + dt.timedelta(days=index)).isoformat()
@@ -42,7 +43,11 @@ def analyze(report):
         if shortage:
             bottlenecks.append({"date":day,"cumulative_demand":cumulative,
                                 "cumulative_capacity":sum(cap[:index+1]),"shortfall":shortage})
-        need = max(0, cumulative - sum(proposed[:index+1]))
+        # A missed deadline cannot be repaired by spending time after it.
+        # Track the irreducible prefix deficit under the daily ceiling, then
+        # add only capacity that can still serve work on time.
+        unavoidable = max(unavoidable, cumulative - 960*(index+1))
+        need = max(0, cumulative - unavoidable - sum(proposed[:index+1]))
         for i in range(index,-1,-1):
             added = min(need, 960-proposed[i])
             proposed[i] += added
