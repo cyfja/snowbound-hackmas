@@ -154,6 +154,13 @@ def atomic_write(path,data):
 
 def run_cycle(connector,repo,state_path,today,capacities,*,out_path=None):
     state_path=pathlib.Path(state_path)
+    if isinstance(connector,FixtureConnector):
+        fixture=connector.path.resolve()
+        for target in (state_path,out_path):
+            if target is None: continue
+            target=pathlib.Path(target).resolve()
+            if target==fixture or (target.exists() and fixture.exists() and os.path.samefile(target,fixture)):
+                raise ValueError("state or HTML output cannot overwrite the input fixture")
     mode=getattr(connector,"mode","TEST MOCK")
     previous=json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
     if previous and (previous.get("repo")!=repo or previous.get("mode")!=mode):
