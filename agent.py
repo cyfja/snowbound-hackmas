@@ -1,6 +1,7 @@
 """Snowbound: offline-first, read-only study planning agent."""
 from __future__ import annotations
-import argparse, datetime as dt, html, json, os, pathlib, re, subprocess, tempfile
+import argparse, datetime as dt, html, json, os, pathlib, re, shutil, subprocess, tempfile
+from http.client import HTTPException
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
@@ -16,15 +17,22 @@ class NoRedirect(HTTPRedirectHandler):
 def get_json(url):
     req=Request(url,headers={"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10"})
     with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=15) as r:
+        if r.status != 200:
+            raise ValueError("Expected a complete HTTP 200 issue response")
         raw=r.read(8_000_001)
         if len(raw)>8_000_000: raise ValueError("Response too large")
+        # A bounded HTTPResponse.read can return a short body without raising.
+        size=r.headers.get("Content-Length")
+        if size is not None and len(raw)!=int(size):
+            raise ValueError("Incomplete issue response")
         return json.loads(raw)
 
 class GithubConnector:
+    page_size=100
     mode="LIVE GITHUB CONNECTOR (read-only)"
     def __init__(self,gateway,get=get_json):
         u=urlsplit(gateway)
-        if u.scheme!="http" or u.netloc!="sprite.internal" or not re.fullmatch(r"/v1/gateway/[A-Za-z0-9][A-Za-z0-9_-]{0,127}/?",u.path) or u.query or u.fragment:
+        if u.scheme!="http" or u.netloc!="sprite.internal" or not re.fullmatch(r"/v1/gateway/(?:custom_api/)?[A-Za-z0-9][A-Za-z0-9_-]{0,127}/?",u.path) or u.query or u.fragment:
             raise ValueError("Expected the Sprites 2 internal connector gateway")
         self.gateway=gateway.rstrip("/")
         self.get=get
@@ -40,11 +48,11 @@ class GithubConnector:
         check_repo(repo)
         records=[]
         for page in range(1,11):
-            query=urlencode({"state":"all","per_page":100,"page":page,"sort":"created","direction":"asc"})
+            query=urlencode({"state":"all","per_page":self.page_size,"page":page,"sort":"created","direction":"asc"})
             batch=self.get(f"{self.gateway}/repos/{repo}/issues?{query}")
             if not isinstance(batch,list): raise ValueError("Unexpected issue response")
             records.extend(batch)
-            if len(batch)<100: return records
+            if len(batch)<self.page_size: return records
         raise ValueError("Too many issues for one bounded run; narrow to a dedicated study repo")
 
 class FixtureConnector:
@@ -152,8 +160,31 @@ def atomic_write(path,data):
             try: os.unlink(name)
             except OSError: pass
 
+def _publish(state_path,encoded,out_path,result):
+    if out_path is None:
+        return atomic_write(state_path,encoded)
+    out_path.parent.mkdir(parents=True,exist_ok=True)
+    # Keep a same-filesystem backup until the state replacement succeeds.
+    with tempfile.TemporaryDirectory(dir=out_path.parent) as folder:
+        backup=pathlib.Path(folder)/"previous"
+        if os.path.lexists(out_path):
+            shutil.copy2(out_path,backup,follow_symlinks=False)
+        atomic_write(out_path,render_html(result).encode())
+        try:
+            atomic_write(state_path,encoded)
+        except OSError:
+            if os.path.lexists(backup):
+                os.replace(backup,out_path)
+            else:
+                out_path.unlink()
+            raise
+
 def run_cycle(connector,repo,state_path,today,capacities,*,out_path=None):
     state_path=pathlib.Path(state_path)
+    if out_path is not None:
+        out_path=pathlib.Path(out_path)
+        if out_path.resolve()==state_path.resolve():
+            raise ValueError("state and HTML output must be different")
     if isinstance(connector,FixtureConnector):
         fixture=connector.path.resolve()
         for target in (state_path,out_path):
@@ -161,20 +192,42 @@ def run_cycle(connector,repo,state_path,today,capacities,*,out_path=None):
             target=pathlib.Path(target).resolve()
             if target==fixture or (target.exists() and fixture.exists() and os.path.samefile(target,fixture)):
                 raise ValueError("state or HTML output cannot overwrite the input fixture")
+    # Keep the lock file stable across replacements. Closing it releases the
+    # OS lock even after a crash. Never unlink it while other writers may open it.
+    lock=state_path.with_name("."+state_path.name+".lock")
+    if out_path is not None and out_path.resolve().is_relative_to(lock.resolve()):
+        raise ValueError("HTML output conflicts with the state lock")
+    lock.parent.mkdir(parents=True,exist_ok=True)
+    with lock.open("ab") as handle:
+        try:
+            if os.name=="nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except (BlockingIOError,PermissionError) as exc:
+            raise RuntimeError(f"State locked: {lock}; check for another refresh") from exc
+        return _run_locked(connector,repo,state_path,today,capacities,out_path)
+
+def _run_locked(connector,repo,state_path,today,capacities,out_path):
     mode=getattr(connector,"mode","TEST MOCK")
     previous=json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
     if previous and (previous.get("repo")!=repo or previous.get("mode")!=mode):
         raise ValueError("Separate state file required for different repo or mode")
-    tasks,warnings,gaps=normalize_with_gaps(connector.read(repo),repo)
+    records=connector.read(repo)
+    tasks,warnings,gaps=normalize_with_gaps(records,repo)
+    if isinstance(connector,GithubConnector) and len(records)>=connector.page_size:
+        # Offset pagination can silently skip an issue after an earlier deletion.
+        # Compare only planner inputs, ignoring unrelated issue fields.
+        if normalize_with_gaps(connector.read(repo),repo)!=(tasks,warnings,gaps):
+            raise ValueError("Issues changed during pagination; retry the refresh")
     p=plan(tasks,today,capacities)
     result={"mode":mode,"repo":repo,"as_of":today.isoformat(),"tasks":tasks,"warnings":warnings,"data_gaps":gaps,
             "changes":changes(previous["tasks"],tasks,previous.get("data_gaps",[]),gaps) if previous else [],"initial":previous is None,"plan":p}
     encoded=json.dumps(result,ensure_ascii=False,indent=2).encode()
-    if out_path is not None:
-        if pathlib.Path(out_path).resolve()==state_path.resolve():
-            raise ValueError("state and HTML output must be different")
-        atomic_write(out_path,render_html(result).encode())
-    atomic_write(state_path,encoded)
+    _publish(state_path,encoded,out_path,result)
     return result
 
 def render_html(r):
@@ -218,6 +271,6 @@ def main():
         c=FixtureConnector(args.fixture) if args.fixture is not None else GithubConnector(args.gateway) if args.gateway is not None else GithubConnector.discover()
         result=run_cycle(c,args.repo,args.state,args.today,[int(x) for x in args.budget.split(",")],out_path=args.out)
         print(f"{result['mode']}: {len(result['tasks'])} tasks. {len(result['changes'])} changes. Open {args.out}")
-    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError,KeyError) as exc:
+    except (ValueError,RuntimeError,OSError,HTTPException,subprocess.SubprocessError,KeyError) as exc:
         parser.exit(1,f"Stopped without claiming a successful refresh: {exc}\n")
 if __name__=="__main__":main()

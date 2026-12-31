@@ -1,10 +1,18 @@
 # Snowbound: Santa's Deadline Disaster
 
-Snowbound is a personal study rescue agent designed for Fly.io Sprites. It compares consecutive study-task snapshots, detects deadline changes, calculates an explicit capacity shortfall, and renders a deliberately ugly Christmas sweater. Each missing patch represents 15 minutes of work which cannot fit. It proposes a recovery scenario without applying it or modifying the source tracker.
+Snowbound is a read-only study rescue agent on Fly.io Sprites. It compares consecutive study-task snapshots, detects deadline changes, calculates explicit capacity shortfalls, and renders a deliberately ugly Christmas sweater. Each missing patch represents 15 minutes of work that cannot fit. The proposed recovery is a preview: the agent never edits the source tracker or applies a new schedule.
 
-All example records are synthetic. The deterministic planner uses a fixed scenario date (2026-12-28) and a 120/60/45/45-minute daily budget. The before and after fixtures are included. The offline demo has been tested on Windows and on an actual Fly Sprite; a real read-only connector has not yet been verified. This candidate does not claim verified live connector operation or make model calls.
+## Live demonstration
 
-## Reproduce the offline demo
+- [Fly-hosted live-run report](https://hackmas-demo--snowbound--default--simon-876.sprites.app/)
+- [Archived live-run report](https://cyfja.github.io/snowbound-hackmas/live-report.html)
+- [Offline fixture demo](https://cyfja.github.io/snowbound-hackmas/)
+
+On 2026-12-31, a real Fly Sprite used its `snowbound-github-readonly` custom API connector to read a dedicated synthetic issue tracker. The initial refresh observed three scheduled tasks and one missing estimate. After separate manual edits to the synthetic tracker, the second refresh detected three changes: a moved deadline, a closed task and a new SQL lab. For the fixed demonstration date 2026-12-28, 165 minutes were due against a 120-minute window: exactly 45 minutes could not fit. The recovery preview adds 45 minutes and leaves zero known deadline shortfall without editing the tracker. Both reports are snapshots of a real connector run using fictional study tasks; they are not records of any student.
+
+The agent is deterministic and makes no LLM/API inference calls. It does not claim to be a model-based scheduler. Exactness assumes divisible tasks, day-level deadlines, and known durations. Incomplete estimates are reported separately.
+
+## Reproduce offline
 
 Python 3.10+, no extra dependencies:
 
@@ -14,10 +22,16 @@ python -B -m unittest discover -s tests -v
 python -B festive.py --before demo-output/before.report.json --after demo-output/after.report.json --out demo-output/festive.html
 ```
 
-Open `demo-output/festive.html`. Before: 195 minutes fit. After: 45 minutes cannot fit. The suggested extra 45 minutes is a preview only. Missing work estimates are reported separately, not treated as zero. Exactness assumes divisible tasks, day-level deadlines, and known durations.
+Open `demo-output/festive.html`.
 
-## Integration and safety
+## Fly Sprites 2 integration
 
-The intended live connection is the Fly Sprites custom API connector to a dedicated synthetic GitHub study tracker with Issues read-only permission. Agent requests go through the internal Sprite gateway. Keep all tokens out of this repository and the Sprite; verify the connector before presenting a live demo. Never serve state, logs, credentials, Git history, or private files from a public web service. The public preview should serve only explicitly approved synthetic HTML assets from an isolated directory. No public endpoint should trigger a connector call or change a task.
+Create a separate synthetic GitHub tracker and a fine-grained, short-lived read-only token scoped to its Issues/Metadata. Configure a custom API connector at `https://api.github.com` and scope Sprite access to the intended Sprite. Keep the credential in Fly's connector configuration only. The gateway URL is returned by Fly's connector lookup; pass that exact internal URL (including `/v1/gateway/custom_api/` for a custom connector) as `--gateway`.
+
+```sh
+python -B agent.py --live --repo OWNER/REPO --today 2026-12-28 --budget 120,60,45,45 --state private/state.json --out private/report.html --gateway "$GATEWAY"
+```
+
+Never serve private state, logs, credentials, Git history, or project files. The public demo serves one approved synthetic HTML snapshot in an isolated directory; the original Sprite URL stays authenticated. A public request cannot trigger a live connector call or modify a task.
 
 Official event: https://fly.io/hackmas/
